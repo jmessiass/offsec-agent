@@ -1,0 +1,77 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+.env/
+venv/
+.venv/
+ENV/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Credenciais e dados sensíveis
+.env
+.env.local
+*.key
+*.pem
+*.crt
+secrets/
+credentials/
+
+# Evidências sensíveis (descomente se não quiser commitar pentests)
+# analises/*/evidencias/
+# analises/*/poc/
+
+# Arquivos temporários
+*.tmp
+*.log
+*.bak
+
+# Relatórios PDF (geralmente grandes)
+*.pdf
+
+# Ferramentas de pentest
+*.db
+*.sqlite
+*.pcap
+*.cap
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Linux
+*~
+.nfs*
+analises/*

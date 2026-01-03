@@ -1,0 +1,720 @@
+# 🧠 Copilot Pentester - Base de Conhecimento
+# Versão: 1.1
+# Última Atualização: 2026-01-03
+# 
+# Esta base contém vulnerabilidades conhecidas que o agente deve testar.
+# Adicione novas vulnerabilidades conforme forem descobertas em testes.
+
+version: "1.1"
+last_updated: "2026-01-03"
+total_vulnerabilities: 24
+
+# =============================================================================
+# CATEGORIA: AUTENTICAÇÃO
+# =============================================================================
+authentication:
+  - id: AUTH-001
+    name: "Signup sem Verificação de Email"
+    description: "Sistema permite criar contas sem verificar email"
+    severity: HIGH
+    cvss: 8.1
+    owasp: "A07:2021 – Identification and Authentication Failures"
+    cwe: 
+      - "CWE-287"
+      - "CWE-306"
+    platforms:
+      - supabase
+      - firebase
+      - custom
+    test_method: |
+      # Verificar configuração
+      curl -s "<API_BASE>/auth/v1/settings" -H "apikey: <ANON_KEY>" | jq '.mailer_autoconfirm'
+      
+      # Se true, tentar criar conta
+      curl -s "<API_BASE>/auth/v1/signup" -X POST \
+        -H "apikey: <ANON_KEY>" \
+        -H "Content-Type: application/json" \
+        -d '{"email":"test@example.com","password":"Test123!@#"}'
+    indicators:
+      - "mailer_autoconfirm: true"
+      - "email_confirmed_at presente imediatamente"
+    remediation: |
+      # Supabase config.toml
+      [auth.email]
+      enable_confirmations = true
+      mailer_autoconfirm = false
+
+  - id: AUTH-002
+    name: "JWT Algorithm None"
+    description: "Servidor aceita JWT com algoritmo 'none'"
+    severity: CRITICAL
+    cvss: 9.8
+    owasp: "A07:2021 – Identification and Authentication Failures"
+    cwe:
+      - "CWE-327"
+    test_method: |
+      # 1. Decodificar JWT atual
+      # 2. Modificar header para alg: none
+      # 3. Remover signature
+      # 4. Enviar requisição
+    indicators:
+      - "Requisição aceita com alg: none"
+    remediation: |
+      Configurar servidor para rejeitar algoritmo 'none'
+      Usar apenas RS256 ou ES256
+
+  - id: AUTH-003
+    name: "JWT Weak Secret"
+    description: "Secret do JWT pode ser descoberto por brute force"
+    severity: CRITICAL
+    cvss: 9.1
+    owasp: "A02:2021 – Cryptographic Failures"
+    cwe:
+      - "CWE-521"
+    test_method: |
+      # Usar jwt-cracker ou hashcat
+      jwt-cracker <TOKEN> -w wordlist.txt
+    indicators:
+      - "Secret descoberto em wordlist comum"
+    remediation: |
+      Usar secret com pelo menos 256 bits de entropia
+      Rotacionar secrets periodicamente
+
+  - id: AUTH-004
+    name: "Token Não Expira"
+    description: "Tokens expirados ainda são aceitos"
+    severity: HIGH
+    cvss: 7.5
+    owasp: "A07:2021 – Identification and Authentication Failures"
+    cwe:
+      - "CWE-613"
+    test_method: |
+      # 1. Decodificar JWT e verificar 'exp'
+      # 2. Usar token com exp no passado
+      # 3. Verificar se é aceito
+    indicators:
+      - "Token com exp passado é aceito"
+    remediation: |
+      Implementar validação de expiração no servidor
+
+  - id: AUTH-005
+    name: "Session Fixation"
+    description: "Sessão não é regenerada após login"
+    severity: MEDIUM
+    cvss: 6.5
+    owasp: "A07:2021 – Identification and Authentication Failures"
+    cwe:
+      - "CWE-384"
+    platforms:
+      - django
+      - flask
+      - custom
+    test_method: |
+      # 1. Obter session ID antes do login
+      curl -s "https://target.com/login/" -c cookies.txt
+      OLD_SESSION=$(grep sessionid cookies.txt | awk '{print $7}')
+      
+      # 2. Fazer login
+      curl -s "https://target.com/login/" -X POST \
+        -b "sessionid=$OLD_SESSION" \
+        -c cookies_after.txt \
+        -d "username=user&password=pass&csrfmiddlewaretoken=TOKEN"
+      
+      # 3. Verificar se session ID mudou
+      NEW_SESSION=$(grep sessionid cookies_after.txt | awk '{print $7}')
+      [ "$OLD_SESSION" = "$NEW_SESSION" ] && echo "VULNERABLE"
+    indicators:
+      - "Session ID permanece o mesmo após login"
+      - "Django não usando SESSION_SAVE_EVERY_REQUEST"
+    remediation: |
+      # Django: Regenerar sessão no login
+      from django.contrib.auth import login
+      
+      def login_view(request):
+          # Após autenticar usuário
+          user = authenticate(username=username, password=password)
+          if user:
+              # Django regenera sessão automaticamente no login()
+              login(request, user)
+              # Ou forçar:
+              request.session.cycle_key()
+    discovered_in: "alohafood"
+    discovered_date: "2026-01-03"
+
+  - id: AUTH-006
+    name: "Missing Rate Limiting"
+    description: "Ausência de rate limiting em endpoints de autenticação"
+    severity: LOW
+    cvss: 3.1
+    owasp: "A07:2021 – Identification and Authentication Failures"
+    cwe:
+      - "CWE-307"
+    platforms:
+      - django
+      - flask
+      - nodejs
+      - custom
+    test_method: |
+      # Testar múltiplas tentativas sem bloqueio
+      for i in {1..10}; do
+        STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+          "https://target.com/login/" -X POST \
+          -d "username=test&password=wrong$i")
+        echo "Tentativa $i: $STATUS"
+      done
+      
+      # Verificar se há bloqueio após X tentativas
+    indicators:
+      - "Todas as tentativas são processadas sem bloqueio"
+      - "Não há HTTP 429 (Too Many Requests)"
+      - "IP não é bloqueado após múltiplas falhas"
+    remediation: |
+      # Django: Usar django-ratelimit
+      from django_ratelimit.decorators import ratelimit
+      
+      @ratelimit(key='ip', rate='5/m', method='POST')
+      def login_view(request):
+          if getattr(request, 'limited', False):
+              return HttpResponse('Too Many Requests', status=429)
+          # ... lógica normal
+      
+      # Ou usar django-axes para lockout
+      # pip install django-axes
+      INSTALLED_APPS = ['axes', ...]
+      AXES_FAILURE_LIMIT = 5
+      AXES_COOLOFF_TIME = 1  # 1 hora
+      
+      # Nginx level
+      limit_req_zone $binary_remote_addr zone=login:10m rate=5r/m;
+      location /login/ {
+          limit_req zone=login burst=10 nodelay;
+      }
+    discovered_in: "alohafood"
+    discovered_date: "2026-01-03"
+    name: "Session Fixation"
+    description: "Session ID pode ser reutilizado após logout"
+    severity: HIGH
+    cvss: 7.3
+    owasp: "A07:2021 – Identification and Authentication Failures"
+    cwe:
+      - "CWE-384"
+    test_method: |
+      # 1. Fazer login e capturar session
+      # 2. Fazer logout
+      # 3. Tentar usar session antiga
+    indicators:
+      - "Session ID válido após logout"
+    remediation: |
+      Invalidar session no servidor após logout
+      Gerar novo session ID após login
+
+# =============================================================================
+# CATEGORIA: AUTORIZAÇÃO
+# =============================================================================
+authorization:
+  - id: AUTHZ-001
+    name: "RLS Bypass (Row Level Security)"
+    description: "Políticas RLS não aplicadas, permitindo acesso a dados de outros usuários"
+    severity: CRITICAL
+    cvss: 9.1
+    owasp: "A01:2021 – Broken Access Control"
+    cwe:
+      - "CWE-284"
+      - "CWE-862"
+    platforms:
+      - supabase
+      - postgresql
+    test_method: |
+      # Testar acesso com anon_key (sem user token)
+      curl -s "<API_BASE>/rest/v1/<TABELA>?limit=1" \
+        -H "apikey: <ANON_KEY>" \
+        -H "Prefer: count=exact" \
+        -H "Range: 0-0" -I | grep content-range
+      
+      # Se retornar count > 0, tabela exposta
+    indicators:
+      - "Dados retornados com anon_key"
+      - "content-range mostra registros"
+    remediation: |
+      -- Habilitar RLS
+      ALTER TABLE <tabela> ENABLE ROW LEVEL SECURITY;
+      
+      -- Criar policy
+      CREATE POLICY "Users see own data" ON <tabela>
+      FOR SELECT USING (auth.uid() = user_id);
+      
+      -- Revogar acesso anon
+      REVOKE SELECT ON <tabela> FROM anon;
+
+  - id: AUTHZ-002
+    name: "IDOR - Insecure Direct Object Reference"
+    description: "Usuário pode acessar recursos de outros modificando IDs"
+    severity: CRITICAL
+    cvss: 8.6
+    owasp: "A01:2021 – Broken Access Control"
+    cwe:
+      - "CWE-639"
+    test_method: |
+      # 1. Identificar padrão de IDs (UUID, sequencial, etc)
+      # 2. Capturar ID de recurso próprio
+      # 3. Modificar para ID de outro usuário
+      curl -s "<API_BASE>/api/users/<OUTRO_ID>" \
+        -H "Authorization: Bearer <MEU_TOKEN>"
+    indicators:
+      - "Dados de outro usuário retornados"
+      - "Status 200 com dados alheios"
+    remediation: |
+      Validar ownership no backend:
+      if resource.user_id != current_user.id:
+          raise Forbidden()
+
+  - id: AUTHZ-003
+    name: "Privilege Escalation"
+    description: "Usuário pode escalar privilégios modificando role"
+    severity: CRITICAL
+    cvss: 9.8
+    owasp: "A01:2021 – Broken Access Control"
+    cwe:
+      - "CWE-269"
+    test_method: |
+      # Tentar modificar role no JWT ou request
+      # Tentar acessar endpoints de admin
+    indicators:
+      - "Acesso a recursos de admin concedido"
+    remediation: |
+      Validar roles no backend, nunca confiar no cliente
+
+  - id: AUTHZ-004
+    name: "Mass Assignment"
+    description: "API aceita campos não permitidos em requests"
+    severity: HIGH
+    cvss: 7.5
+    owasp: "A01:2021 – Broken Access Control"
+    cwe:
+      - "CWE-915"
+    test_method: |
+      # Enviar campos extras em POST/PUT
+      curl -s "<API_BASE>/api/users" -X PUT \
+        -H "Authorization: Bearer <TOKEN>" \
+        -d '{"name":"Test","role":"admin","is_verified":true}'
+    indicators:
+      - "Campos não permitidos são aceitos"
+    remediation: |
+      Usar whitelist de campos permitidos no backend
+
+  - id: AUTHZ-005
+    name: "User Metadata Manipulation"
+    description: "Usuário pode modificar metadados que afetam autorização"
+    severity: MEDIUM
+    cvss: 5.4
+    owasp: "A01:2021 – Broken Access Control"
+    cwe:
+      - "CWE-639"
+    platforms:
+      - supabase
+    test_method: |
+      # Modificar user_metadata
+      curl -s "<API_BASE>/auth/v1/user" -X PUT \
+        -H "Authorization: Bearer <TOKEN>" \
+        -H "Content-Type: application/json" \
+        -d '{"data":{"role":"admin"}}'
+    indicators:
+      - "user_metadata modificado com role"
+    remediation: |
+      Nunca usar user_metadata para autorização
+      Usar apenas app_metadata (controlado pelo backend)
+
+  - id: AUTHZ-006
+    name: "Sequential ID Enumeration (Django)"
+    description: "IDs sequenciais previsíveis permitem enumeração de recursos"
+    severity: MEDIUM
+    cvss: 5.3
+    owasp: "A01:2021 – Broken Access Control"
+    cwe:
+      - "CWE-639"
+      - "CWE-330"
+    platforms:
+      - django
+      - flask
+      - custom
+    test_method: |
+      # Enumerar recursos com IDs sequenciais
+      for id in {1..100}; do
+        STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+          -b "sessionid=<SESSION>" \
+          "https://target.com/resources/$id/")
+        [ "$STATUS" = "200" ] && echo "ID $id: EXISTS"
+      done
+      
+      # Também testar clientes, pedidos, etc:
+      # /clientes/{id}/, /produtos/{id}/, /movimentacoes/{id}/
+    indicators:
+      - "IDs são números sequenciais (1, 2, 3...)"
+      - "Força bruta retorna múltiplos 200 OK"
+      - "Possível scraping completo do banco"
+    remediation: |
+      # Usar UUIDs em modelos Django
+      import uuid
+      from django.db import models
+      
+      class Produto(models.Model):
+          id = models.UUIDField(
+              primary_key=True,
+              default=uuid.uuid4,
+              editable=False
+          )
+          # ... outros campos
+      
+      # Migração gradual:
+      # 1. Adicionar campo uuid
+      # 2. Popular UUIDs
+      # 3. Migrar FKs
+      # 4. Trocar PK
+    discovered_in: "alohafood"
+    discovered_date: "2026-01-03"
+
+  - id: AUTHZ-007
+    name: "Missing Granular Access Control (Django)"
+    description: "Ausência de controle de acesso granular em views Django"
+    severity: MEDIUM
+    cvss: 4.3
+    owasp: "A01:2021 – Broken Access Control"
+    cwe:
+      - "CWE-284"
+      - "CWE-359"
+    platforms:
+      - django
+    test_method: |
+      # Testar acesso a recursos sensíveis com usuário regular
+      curl -s "https://target.com/caixa/" \
+        -b "sessionid=<USER_SESSION>" \
+        | grep -i "saldo\|total\|R\$"
+      
+      # Testar acesso a admin panel
+      curl -s "https://target.com/admin/" \
+        -b "sessionid=<USER_SESSION>" -I
+      
+      # Testar dados de outros usuários
+      curl -s "https://target.com/clientes/<OTHER_ID>/" \
+        -b "sessionid=<USER_SESSION>"
+    indicators:
+      - "Dados financeiros acessíveis por usuário regular"
+      - "Informações sensíveis sem verificação de permissão"
+      - "@login_required mas sem @permission_required"
+    remediation: |
+      # Implementar permission decorators
+      from django.contrib.auth.decorators import permission_required
+      
+      @login_required
+      @permission_required('financeiro.view_caixa', raise_exception=True)
+      def caixa_view(request):
+          if not request.user.has_perm('financeiro.view_caixa'):
+              return HttpResponseForbidden()
+          # ... lógica
+      
+      # Criar grupos de permissão
+      from django.contrib.auth.models import Group, Permission
+      
+      financial_group = Group.objects.create(name='Financeiro')
+      permission = Permission.objects.get(codename='view_caixa')
+      financial_group.permissions.add(permission)
+      
+      # Logs de auditoria
+      import logging
+      audit_logger = logging.getLogger('audit')
+      audit_logger.info(f"User {request.user} accessed /caixa/")
+    discovered_in: "alohafood"
+    discovered_date: "2026-01-03"
+
+# =============================================================================
+# CATEGORIA: INJEÇÃO
+# =============================================================================
+injection:
+  - id: INJ-001
+    name: "SQL Injection"
+    description: "Entrada não sanitizada permite execução de SQL"
+    severity: CRITICAL
+    cvss: 9.8
+    owasp: "A03:2021 – Injection"
+    cwe:
+      - "CWE-89"
+    test_method: |
+      # Testar payloads em parâmetros
+      # ' OR '1'='1
+      # 1; DROP TABLE--
+      # UNION SELECT
+    payloads:
+      - "' OR '1'='1"
+      - "1; DROP TABLE users--"
+      - "' UNION SELECT null,null,null--"
+      - "1' AND SLEEP(5)--"
+    indicators:
+      - "Erro de SQL exposto"
+      - "Dados não esperados retornados"
+      - "Delay na resposta (time-based)"
+    remediation: |
+      Usar prepared statements / parameterized queries
+      Nunca concatenar input em queries
+
+  - id: INJ-002
+    name: "NoSQL Injection"
+    description: "Entrada não sanitizada permite manipulação de queries NoSQL"
+    severity: HIGH
+    cvss: 8.6
+    owasp: "A03:2021 – Injection"
+    cwe:
+      - "CWE-943"
+    platforms:
+      - mongodb
+      - firebase
+    test_method: |
+      # Testar operadores NoSQL em JSON
+    payloads:
+      - '{"$gt": ""}'
+      - '{"$ne": null}'
+      - '{"$where": "sleep(5000)"}'
+    indicators:
+      - "Dados não esperados retornados"
+      - "Bypass de autenticação"
+    remediation: |
+      Sanitizar input, rejeitar operadores $ em input
+
+  - id: INJ-003
+    name: "GraphQL Injection"
+    description: "GraphQL permite queries não autorizadas ou maliciosas"
+    severity: MEDIUM
+    cvss: 5.3
+    owasp: "A03:2021 – Injection"
+    cwe:
+      - "CWE-89"
+    test_method: |
+      # Testar queries aninhadas (batching)
+      # Testar field suggestions
+    indicators:
+      - "Queries aninhadas aceitas"
+      - "Introspection habilitado"
+    remediation: |
+      Limitar profundidade de queries
+      Desabilitar introspection em produção
+
+  - id: INJ-004
+    name: "XSS - Cross-Site Scripting"
+    description: "Entrada não sanitizada é renderizada no browser"
+    severity: MEDIUM
+    cvss: 6.1
+    owasp: "A03:2021 – Injection"
+    cwe:
+      - "CWE-79"
+    test_method: |
+      # Testar payloads em campos de input
+      # Verificar se payload é refletido/armazenado
+    payloads:
+      - "<script>alert(1)</script>"
+      - "<img onerror=alert(1) src=x>"
+      - "javascript:alert(1)"
+      - "<svg onload=alert(1)>"
+      - "'\"><script>alert(1)</script>"
+    indicators:
+      - "Payload renderizado sem encoding"
+      - "Script executado no browser"
+    remediation: |
+      Sanitizar output (HTML encoding)
+      Usar Content-Security-Policy
+      Implementar X-XSS-Protection
+
+  - id: INJ-005
+    name: "SSTI - Server Side Template Injection"
+    description: "Template engine processa entrada do usuário"
+    severity: CRITICAL
+    cvss: 9.8
+    owasp: "A03:2021 – Injection"
+    cwe:
+      - "CWE-94"
+    test_method: |
+      # Testar payloads de template
+    payloads:
+      - "{{7*7}}"
+      - "${7*7}"
+      - "<%= 7*7 %>"
+      - "#{7*7}"
+      - "{{config}}"
+    indicators:
+      - "49 retornado (7*7 executado)"
+      - "Configurações expostas"
+    remediation: |
+      Nunca passar input do usuário para templates
+      Usar sandboxed templates
+
+# =============================================================================
+# CATEGORIA: CONFIGURAÇÃO
+# =============================================================================
+configuration:
+  - id: CFG-001
+    name: "GraphQL Introspection Habilitado"
+    description: "Schema GraphQL exposto publicamente"
+    severity: MEDIUM
+    cvss: 5.3
+    owasp: "A01:2021 – Broken Access Control"
+    cwe:
+      - "CWE-200"
+    test_method: |
+      curl -s "<API_BASE>/graphql" -X POST \
+        -H "Content-Type: application/json" \
+        -d '{"query":"{__schema{types{name}}}"}'
+    indicators:
+      - "Schema retornado com tipos"
+    remediation: |
+      # Desabilitar introspection
+      [graphql]
+      introspection = false
+
+  - id: CFG-002
+    name: "CORS Misconfiguration"
+    description: "CORS permite origens não autorizadas"
+    severity: MEDIUM
+    cvss: 5.4
+    owasp: "A05:2021 – Security Misconfiguration"
+    cwe:
+      - "CWE-942"
+    test_method: |
+      curl -s "<URL>" -H "Origin: https://evil.com" -I | grep -i access-control
+    indicators:
+      - "Access-Control-Allow-Origin: https://evil.com"
+      - "Access-Control-Allow-Origin: *"
+      - "Access-Control-Allow-Credentials: true com wildcard"
+    remediation: |
+      Configurar whitelist de origens permitidas
+      Nunca usar wildcard com credentials
+
+  - id: CFG-003
+    name: "Security Headers Missing"
+    description: "Headers de segurança não configurados"
+    severity: LOW
+    cvss: 4.3
+    owasp: "A05:2021 – Security Misconfiguration"
+    cwe:
+      - "CWE-693"
+    test_method: |
+      curl -s "<URL>" -I | grep -iE "x-frame|x-content|content-security|strict-transport"
+    headers_to_check:
+      - "X-Frame-Options"
+      - "X-Content-Type-Options"
+      - "Content-Security-Policy"
+      - "Strict-Transport-Security"
+      - "X-XSS-Protection"
+    indicators:
+      - "Headers ausentes na resposta"
+    remediation: |
+      Adicionar headers de segurança no servidor/CDN
+
+  - id: CFG-004
+    name: "Information Disclosure"
+    description: "Erros ou endpoints expõem informações internas"
+    severity: LOW
+    cvss: 3.7
+    owasp: "A01:2021 – Broken Access Control"
+    cwe:
+      - "CWE-200"
+    test_method: |
+      # Provocar erros e analisar resposta
+      # Verificar headers de versão
+    indicators:
+      - "Stack trace exposto"
+      - "Versões de software expostas"
+      - "Paths internos revelados"
+    remediation: |
+      Configurar error handling genérico em produção
+      Remover headers de versão
+
+  - id: CFG-005
+    name: "Sensitive Files Exposed"
+    description: "Arquivos sensíveis acessíveis publicamente"
+    severity: HIGH
+    cvss: 7.5
+    owasp: "A05:2021 – Security Misconfiguration"
+    cwe:
+      - "CWE-538"
+    test_method: |
+      # Testar arquivos comuns
+      curl -s "<URL>/.git/HEAD"
+      curl -s "<URL>/.env"
+      curl -s "<URL>/backup.sql"
+      curl -s "<URL>/config.json"
+    files_to_check:
+      - "/.git/HEAD"
+      - "/.git/config"
+      - "/.env"
+      - "/.env.local"
+      - "/config.json"
+      - "/config.yaml"
+      - "/backup.sql"
+      - "/dump.sql"
+      - "/.htaccess"
+      - "/web.config"
+      - "/phpinfo.php"
+    indicators:
+      - "Arquivo retornado com conteúdo"
+    remediation: |
+      Bloquear acesso a arquivos sensíveis no webserver
+      Não fazer deploy de arquivos de configuração
+
+  - id: CFG-006
+    name: "Schema/API Exposure"
+    description: "Schema do banco ou API completamente exposto"
+    severity: MEDIUM
+    cvss: 5.3
+    owasp: "A01:2021 – Broken Access Control"
+    cwe:
+      - "CWE-200"
+    platforms:
+      - supabase
+      - postgrest
+    test_method: |
+      # PostgREST / Supabase
+      curl -s "<API_BASE>/rest/v1/" -H "apikey: <ANON_KEY>" | jq '.paths | keys'
+      
+      # Swagger/OpenAPI
+      curl -s "<API_BASE>/swagger.json"
+      curl -s "<API_BASE>/openapi.json"
+    indicators:
+      - "Lista de endpoints/tabelas retornada"
+      - "Schema completo exposto"
+    remediation: |
+      # PostgREST
+      openapi-mode = "disabled"
+
+# =============================================================================
+# METADADOS
+# =============================================================================
+metadata:
+  categories:
+    - name: authentication
+      count: 5
+      description: "Falhas de autenticação e gerenciamento de sessão"
+    - name: authorization
+      count: 5
+      description: "Falhas de autorização e controle de acesso"
+    - name: injection
+      count: 5
+      description: "Vulnerabilidades de injeção"
+    - name: configuration
+      count: 6
+      description: "Configurações inseguras e exposição de informações"
+
+  severity_weights:
+    CRITICAL: 10
+    HIGH: 7
+    MEDIUM: 4
+    LOW: 1
+
+  owasp_top10_2021:
+    - "A01:2021 – Broken Access Control"
+    - "A02:2021 – Cryptographic Failures"
+    - "A03:2021 – Injection"
+    - "A04:2021 – Insecure Design"
+    - "A05:2021 – Security Misconfiguration"
+    - "A06:2021 – Vulnerable and Outdated Components"
+    - "A07:2021 – Identification and Authentication Failures"
+    - "A08:2021 – Software and Data Integrity Failures"
+    - "A09:2021 – Security Logging and Monitoring Failures"
+    - "A10:2021 – Server-Side Request Forgery"
